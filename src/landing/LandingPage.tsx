@@ -631,7 +631,7 @@ const PERSONA_DATA: Record<Persona, { label: string; color: string; icon: string
       { icon: '①', title: 'DS coverage is a number you can report', body: 'Open the live app, press D → "73% DS coverage on /tenants." One metric designers, engineers, and leadership can all act on.' },
       { icon: '②', title: 'Set a threshold — enforce it in CI', body: 'Set threshold: 80 in config. Every PR that drops coverage below 80% fails CI. Coverage regressions are caught before merge, not after.' },
       { icon: '③', title: 'Know what drifted in every PR', body: 'The GitHub Action posts a drift delta before anyone reviews: "Coverage: 76% → 74% ↓ — 2 new custom components introduced."' },
-      { icon: '④', title: 'Create Jira tickets from gaps in one click', body: 'Custom component used 12× with no Figma equivalent? One click creates a pre-filled ticket — component name, screenshot, occurrence count, design prompt.' },
+      { icon: '④', title: 'Create Jira tickets from gaps — automatically', body: 'Custom component used 12× with no Figma equivalent? Drift connects directly to Jira via REST API — one click files a pre-filled ticket with component name, occurrence count, and a design prompt. Configure once in Settings → Integrations.' },
       { icon: '⑤', title: 'Share the demo with stakeholders', body: 'design-drift.pages.dev shows what drift looks like in a real product. No install, no setup — just press D.' },
     ],
   },
@@ -850,8 +850,9 @@ const FEATURES = [
   { icon: '↑',  color: C.amber, title: 'Promote to DS',                     body: 'Component appeared 8× but isn\'t in your system? One click generates the Cursor prompt to build it properly from Figma — then Drift tracks it.' },
   { icon: '⟳', color: C.orange, title: 'Token violation flagging',         body: 'Catches hardcoded hex before it ships. Every violation is flagged with the correct CSS variable.' },
   { icon: '📷', color: C.blue,   title: 'One-click screenshot capture',     body: 'Capture any component as an image directly from the overlay — download it, attach to a Jira ticket, or drop it into a Figma file request without leaving the browser.' },
-  { icon: '◈', color: C.purple, title: 'Jira ticket from any gap',         body: 'Custom component with no DS equivalent? One click creates a pre-filled Jira ticket — component name, screenshot, occurrence count, and a curated design prompt ready to go.' },
+  { icon: '◈', color: C.purple, title: 'Direct Jira integration',          body: 'Connect once in Settings → Integrations. Drift posts directly to your Jira project via REST API — component name, occurrence count, screenshot, and a design prompt in the ticket body. Fallback to clipboard when CORS blocks browser auth.' },
   { icon: '⬡', color: C.pink,   title: 'Figma spec prompts',               body: 'Missing a DS component? Drift generates a structured Figma brief — props, states, token requirements — so designers know exactly what to build next.' },
+  { icon: '◧', color: C.green,  title: 'Bootstrap Wizard — no DS yet?',    body: 'No design system? Pick a foundation (shadcn/ui, MUI, Ant Design, Chakra, Radix, Primer), preview it with live demos and Figma community links, set brand tokens, and get a ready-to-paste drift.config.ts + CLAUDE.md in 4 steps.' },
 ]
 
 function Features() {
@@ -952,6 +953,71 @@ function PRDeltaCallout() {
   )
 }
 
+
+// ─── Bootstrap Wizard callout ─────────────────────────────────────────────────
+function BootstrapCallout() {
+  const FOUNDATIONS = [
+    { name: 'shadcn/ui',  color: '#f8f8f8', tagline: 'Radix primitives + Tailwind — the modern standard' },
+    { name: 'Material UI', color: '#1976d2', tagline: 'Google Material Design, battle-tested at scale' },
+    { name: 'Ant Design',  color: '#1677ff', tagline: 'Enterprise-grade component depth' },
+    { name: 'Chakra UI',   color: '#38a89d', tagline: 'Accessible, theme-able, great DX' },
+    { name: 'Radix Themes', color: '#8b5cf6', tagline: 'Clean primitives, zero styling assumptions' },
+    { name: 'Primer',      color: '#1f883d', tagline: 'GitHub\'s own design system' },
+  ]
+  return (
+    <section style={{
+      padding: '80px 64px',
+      background: C.bg, borderTop: `1px solid ${C.border}`, borderBottom: `1px solid ${C.border}`,
+    }}>
+      <div style={{ maxWidth: 1000, margin: '0 auto', display: 'flex', gap: 64, alignItems: 'flex-start', flexWrap: 'wrap' }}>
+
+        {/* Left copy */}
+        <div style={{ flex: 1, minWidth: 280 }}>
+          <Chip color={C.green}>New — Bootstrap Wizard</Chip>
+          <h2 style={{ ...display, fontSize: 36, fontWeight: 800, color: C.text, margin: '20px 0 16px', letterSpacing: -0.8, lineHeight: 1.1 }}>
+            No design system yet?<br />
+            <span style={{ color: C.green }}>Start one in 4 steps.</span>
+          </h2>
+          <p style={{ ...sans, fontSize: 15, color: C.muted, lineHeight: 1.8, margin: '0 0 20px' }}>
+            Pick a proven foundation — shadcn/ui, MUI, Ant Design, Chakra, Radix, or Primer. Preview it live, browse the Figma community library, set your brand tokens, and walk away with a <code style={{ ...mono, fontSize: 13, color: C.green }}>drift.config.ts</code> and <code style={{ ...mono, fontSize: 13, color: C.green }}>CLAUDE.md</code> that keeps AI on-system from day one.
+          </p>
+          <p style={{ ...sans, fontSize: 13, color: C.muted, lineHeight: 1.7 }}>
+            Runs entirely in-browser — no backend, no build step.<br />
+            Available in the <strong style={{ color: C.text }}>Drift overlay</strong> under Settings → Bootstrap, or triggered automatically when you run <code style={{ ...mono, fontSize: 12, color: C.sub }}>npx @catchdrift/cli init</code> and answer <em>"No"</em> to "Do you have a design system?"
+          </p>
+        </div>
+
+        {/* Right: foundation grid */}
+        <div style={{ flex: 1, minWidth: 300 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            {FOUNDATIONS.map(f => (
+              <div key={f.name} style={{
+                padding: '14px 16px', borderRadius: 10,
+                background: C.surface, border: `1px solid ${C.border2}`,
+                transition: 'border-color 0.15s',
+              }}
+                onMouseEnter={e => { e.currentTarget.style.borderColor = f.color + '60' }}
+                onMouseLeave={e => { e.currentTarget.style.borderColor = C.border2 }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                  <div style={{ width: 8, height: 8, borderRadius: 999, background: f.color, flexShrink: 0 }} />
+                  <span style={{ ...sans, fontSize: 13, fontWeight: 700, color: C.text }}>{f.name}</span>
+                </div>
+                <div style={{ ...sans, fontSize: 11, color: C.muted, lineHeight: 1.5 }}>{f.tagline}</div>
+              </div>
+            ))}
+          </div>
+          <div style={{ marginTop: 14, padding: '10px 14px', borderRadius: 9, background: `${C.green}10`, border: `1px solid ${C.green}25` }}>
+            <span style={{ ...sans, fontSize: 12, color: C.green, fontWeight: 600 }}>
+              ◈ Figma community library links included — preview the component set before you commit.
+            </span>
+          </div>
+        </div>
+
+      </div>
+    </section>
+  )
+}
 
 // ─── Pricing (hidden — restore from git when tiers are finalised) ─────────────
 
@@ -1124,6 +1190,7 @@ export function LandingPage() {
       <Features />
       <ClaudeSection />
       <PRDeltaCallout />
+      <BootstrapCallout />
       <OpenSourceStrip />
       <WaitlistSection onOpenModal={openModal} />
       <Footer />

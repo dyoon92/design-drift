@@ -6,17 +6,24 @@ interface StoryModalProps {
 
 const STEPS = [
   {
+    icon: <span style={{ fontSize: 44, lineHeight: 1, display: 'block' }}>◧</span>,
+    iconColor: '#34d399',
+    title: 'Have a DS or starting from scratch — Drift handles both',
+    body: 'Run npx @catchdrift/cli init. Already have a design system in Figma, Storybook, or an npm package? Connect it. No DS yet? Pick a foundation — shadcn/ui, Material UI, Ant Design, Chakra, Radix, or Primer — and Drift installs it, links the Figma community library, and writes your CLAUDE.md in one flow.',
+    visual: 'setup',
+  },
+  {
     icon: <img src="/figma-logo.svg" style={{ width: 44, height: 44, display: 'block' }} alt="Figma" />,
     iconColor: '#7c3aed',
-    title: 'Your design system lives in Figma',
-    body: 'Designers define every component, token, and spacing rule. Figma is the source of truth — the contract between what was designed and what gets built.',
+    title: 'Figma stays the source of truth',
+    body: 'Whether you duplicate an existing community library or design your own components, Drift links every component back to its Figma source. Run /drift-sync figma and the full registry updates automatically — no manual list-keeping.',
     visual: 'figma',
   },
   {
     icon: <img src="/storybook-icon.webp" style={{ width: 44, height: 44, display: 'block' }} alt="Storybook" />,
     iconColor: '#4f8ef7',
-    title: 'Developers build them in Storybook',
-    body: "Each component gets implemented, documented, and catalogued. Storybook becomes the living bridge between design and code — and Drift reads it to know your system.",
+    title: 'Storybook bridges design and code',
+    body: "Each component gets implemented, documented, and catalogued. Storybook becomes the living bridge between design and code — and Drift reads it to know your system. Don't have Storybook yet? Drift can install it for you during setup.",
     visual: 'storybook',
   },
   {
@@ -49,6 +56,26 @@ const STEPS = [
     isFinal: true,
   },
 ]
+
+function SetupVisual() {
+  const paths = [
+    { label: 'Have a DS', sub: 'Figma · Storybook · npm', color: '#7c3aed' },
+    { label: 'Starting fresh', sub: 'Pick shadcn · MUI · Chakra…', color: '#34d399' },
+  ]
+  return (
+    <div style={{ background: '#13131f', borderRadius: 10, padding: '12px 14px' }}>
+      <div style={{ fontSize: 10, color: '#4a4a60', marginBottom: 8, fontFamily: 'monospace' }}>$ npx @catchdrift/cli init</div>
+      <div style={{ display: 'flex', gap: 8 }}>
+        {paths.map(p => (
+          <div key={p.label} style={{ flex: 1, padding: '8px 10px', borderRadius: 7, background: `${p.color}12`, border: `1px solid ${p.color}30` }}>
+            <div style={{ fontSize: 11, fontWeight: 700, color: p.color, marginBottom: 3, fontFamily: 'Inter, sans-serif' }}>{p.label}</div>
+            <div style={{ fontSize: 10, color: '#6060a0', fontFamily: 'Inter, sans-serif' }}>{p.sub}</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
 
 function FigmaVisual() {
   const items = [
@@ -150,6 +177,7 @@ function LoopVisual() {
 }
 
 const VISUALS: Record<string, () => React.ReactElement> = {
+  setup: SetupVisual,
   figma: FigmaVisual,
   storybook: StorybookVisual,
   code: CodeVisual,
@@ -270,7 +298,7 @@ export function StoryModal({ onDone }: StoryModalProps) {
             {/* Final step bonus line */}
             {current.isFinal && (
               <p style={{ fontSize: 12, color: '#6b6b82', margin: '0 0 20px', fontStyle: 'italic', lineHeight: 1.6 }}>
-                Coming soon: create Jira tickets directly from drift gaps to assign component-building work to your team.
+                Now live: connect Jira in Settings → Integrations and file a ticket directly from any gap — component name, screenshot, and design prompt pre-filled.
               </p>
             )}
           </div>

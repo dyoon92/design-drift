@@ -6,6 +6,7 @@
  */
 
 import React, { useState, useCallback } from 'react'
+import { BootstrapWizard } from './BootstrapWizard'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -27,8 +28,9 @@ interface DiscoveredComponent {
 
 // Developer steps: 1=persona, 2=sources (multi-select), 'figma'=figma details,
 //                  'sb'=storybook URL, 3=select from SB, 4=export, 'manual'=manual entry
+//                  'bootstrap'=no existing DS — pick a foundation
 // Designer steps:  1=persona, 'd1'=figma, 'd2'=mcp, 'd3'=handoff
-type WizardStep = 1 | 2 | 3 | 4 | 'manual' | 'figma' | 'sb' | 'd1' | 'd2' | 'd3'
+type WizardStep = 1 | 2 | 3 | 4 | 'manual' | 'figma' | 'sb' | 'd1' | 'd2' | 'd3' | 'bootstrap'
 type DSSource = 'figma' | 'storybook' | 'package' | 'fresh'
 type ExportTab = 'config' | 'claude'
 
@@ -607,7 +609,7 @@ export function SetupWizard({ onDone, onClose, theme = 'dark' }: SetupWizardProp
     if (sources.has('figma')) return 'figma'
     if (sources.has('storybook')) return 'sb'
     if (sources.has('package')) return 4
-    return 4  // fresh: straight to export with empty config
+    return 'bootstrap'  // fresh: no existing DS — launch the Bootstrap Wizard
   }
 
   const Step2 = () => (
@@ -984,10 +986,22 @@ export function SetupWizard({ onDone, onClose, theme = 'dark' }: SetupWizardProp
       {step === 'sb'     && <StepSB />}
       {step === 3        && <Step3 />}
       {step === 4        && <Step4 />}
-      {step === 'manual' && <ManualStep />}
-      {step === 'd1'     && <StepD1 />}
-      {step === 'd2'     && <StepD2 />}
-      {step === 'd3'     && <StepD3 />}
+      {step === 'manual'     && <ManualStep />}
+      {step === 'd1'         && <StepD1 />}
+      {step === 'd2'         && <StepD2 />}
+      {step === 'd3'         && <StepD3 />}
+      {step === 'bootstrap'  && (
+        <BootstrapWizard
+          theme={theme}
+          onBack={() => setStep(2)}
+          onClose={onClose}
+          onDone={_generatedConfig => {
+            // Bootstrap wizard finished — advance to the export step
+            // The user already copied their config; step 4 shows the CLAUDE.md export
+            setStep(4)
+          }}
+        />
+      )}
     </>
   )
 }

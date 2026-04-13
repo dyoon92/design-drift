@@ -1158,6 +1158,76 @@ After Figma is done:
 - Register it in your Drift config.ts so it gets tracked`
 }
 
+// ─── Jira direct integration helpers ─────────────────────────────────────────
+
+function hasJiraCredentials(): boolean {
+  try {
+    return !!(localStorage.getItem('drift-jira-baseurl') && localStorage.getItem('drift-jira-b64auth'))
+  } catch { return false }
+}
+
+function saveJiraCredentials(baseUrl: string, email: string, apiToken: string) {
+  try {
+    localStorage.setItem('drift-jira-baseurl', baseUrl.replace(/\/$/, ''))
+    localStorage.setItem('drift-jira-email',   email)
+    // base64-encode "email:token" — matches Jira Basic Auth format
+    localStorage.setItem('drift-jira-b64auth', btoa(`${email}:${apiToken}`))
+  } catch {}
+}
+
+async function postToJira(
+  component: ScannedComponent,
+  styles: CapturedStyles | null,
+  ticketText: string,
+): Promise<{ url: string } | { error: string }> {
+  const baseUrl  = localStorage.getItem('drift-jira-baseurl') ?? ''
+  const b64auth  = localStorage.getItem('drift-jira-b64auth') ?? ''
+  const projKey  = config.jiraProjectKey ?? 'DS'
+  if (!baseUrl || !b64auth) return { error: 'no_credentials' }
+
+  const issueType  = component.drifted ? 'Bug' : 'Story'
+  const summary    = component.drifted
+    ? `[Token Fix] Replace hardcoded styles in ${component.name}`
+    : component.inDS
+      ? `[Design Review] Track changes to ${component.name}`
+      : `[Design System] Promote ${component.name} to DS component`
+
+  const body = {
+    fields: {
+      project:     { key: projKey },
+      summary,
+      description: {
+        type: 'doc', version: 1,
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: ticketText }] }],
+      },
+      issuetype: { name: issueType },
+      labels:    ['design-system', 'drift'],
+    },
+  }
+
+  try {
+    const res = await fetch(`${baseUrl}/rest/api/3/issue`, {
+      method:  'POST',
+      headers: {
+        'Authorization': `Basic ${b64auth}`,
+        'Content-Type':  'application/json',
+        'Accept':        'application/json',
+      },
+      body: JSON.stringify(body),
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({})) as { errorMessages?: string[] }
+      return { error: err.errorMessages?.[0] ?? `HTTP ${res.status}` }
+    }
+    const data = await res.json() as { key: string }
+    return { url: `${baseUrl}/browse/${data.key}` }
+  } catch {
+    // Most likely CORS — Jira Cloud blocks browser requests without a proxy.
+    // Fall back gracefully: copy ticket text and surface a clear message.
+    return { error: 'cors' }
+  }
+}
+
 function buildJiraTicket(component: ScannedComponent, styles: CapturedStyles | null): string {
   const name = component.name
   const sizeNote = styles ? ` (${styles.width}×${styles.height}px, detected live)` : ''
@@ -1250,6 +1320,9 @@ const GapActionPanel = ({ component }: { component: ScannedComponent }) => {
   const [styles, setStyles]             = useState<CapturedStyles | null>(null)
   const [copied, setCopied]             = useState<'figma' | 'jira' | null>(null)
   const [showPreview, setShowPreview]   = useState(false)
+  const [jiraState, setJiraState]       = useState<'idle' | 'posting' | 'success' | 'error' | 'cors'>('idle')
+  const [jiraUrl, setJiraUrl]           = useState<string | null>(null)
+  const [jiraError, setJiraError]       = useState<string | null>(null)
 
   const capture = useCallback(async () => {
     const el = component.element as HTMLElement | null
@@ -1285,6 +1358,29 @@ const GapActionPanel = ({ component }: { component: ScannedComponent }) => {
       setCopied(type)
       setTimeout(() => setCopied(null), 2200)
     })
+  }
+
+  const handleJiraAction = async () => {
+    const ticketText = buildJiraTicket(component, styles)
+    if (!hasJiraCredentials()) {
+      copy(ticketText, 'jira')
+      return
+    }
+    setJiraState('posting')
+    const result = await postToJira(component, styles, ticketText)
+    if ('url' in result) {
+      setJiraState('success')
+      setJiraUrl(result.url)
+    } else if (result.error === 'cors') {
+      // CORS blocked — silently copy ticket text as fallback
+      navigator.clipboard.writeText(ticketText).catch(() => {})
+      setJiraState('cors')
+      setTimeout(() => setJiraState('idle'), 4000)
+    } else {
+      setJiraError(result.error)
+      setJiraState('error')
+      setTimeout(() => { setJiraState('idle'); setJiraError(null) }, 4000)
+    }
   }
 
   return (
@@ -1335,54 +1431,89 @@ const GapActionPanel = ({ component }: { component: ScannedComponent }) => {
         </div>
       )}
 
-      {/* Action buttons */}
-      {([
-        {
-          key: 'figma' as const,
-          Icon: () => <FigmaIcon size={16} />,
-          label: 'Create in Figma',
-          sub: captureState === 'ready' ? 'Prompt includes live dimensions + colors' : 'Copy MCP prompt → paste into Cursor or Claude',
-          color: '#7c3aed',
-          bg: 'rgba(124,58,237,0.08)',
-          border: 'rgba(124,58,237,0.25)',
-          text: () => buildFigmaMcpPrompt(component.name, styles, screenshot),
-        },
-        {
-          key: 'jira' as const,
-          Icon: () => <JiraIcon size={16} />,
-          label: 'Create Jira ticket',
-          sub: captureState === 'ready' ? 'Includes measured size + colors for the UX brief' : 'Copy pre-filled design request for your UX team',
-          color: '#2684FF',
-          bg: 'rgba(38,132,255,0.08)',
-          border: 'rgba(38,132,255,0.25)',
-          text: () => buildJiraTicket(component, styles),
-        },
-      ] as const).map(a => (
-        <button
-          key={a.key}
-          onClick={() => copy(a.text(), a.key)}
-          style={{
-            display: 'flex', alignItems: 'center', gap: 10,
-            padding: '9px 12px', borderRadius: 8, cursor: 'pointer',
-            background: copied === a.key ? a.bg : 'transparent',
-            border: `1px solid ${copied === a.key ? a.border : C.panelBorder}`,
-            textAlign: 'left', width: '100%',
-            transition: 'all 0.15s',
-            fontFamily: 'Inter, system-ui, sans-serif',
-          }}
-          onMouseEnter={e => { if (copied !== a.key) { (e.currentTarget as HTMLButtonElement).style.background = a.bg; (e.currentTarget as HTMLButtonElement).style.borderColor = a.border } }}
-          onMouseLeave={e => { if (copied !== a.key) { (e.currentTarget as HTMLButtonElement).style.background = 'transparent'; (e.currentTarget as HTMLButtonElement).style.borderColor = C.panelBorder } }}
-        >
-          <span style={{ flexShrink: 0, display: 'flex', alignItems: 'center' }}><a.Icon /></span>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ fontSize: 12, fontWeight: 600, color: copied === a.key ? a.color : C.text }}>
-              {copied === a.key ? '✓ Copied to clipboard' : a.label}
-            </div>
-            <div style={{ fontSize: 11, color: C.muted, marginTop: 2 }}>{a.sub}</div>
+      {/* Figma action button */}
+      <button
+        onClick={() => copy(buildFigmaMcpPrompt(component.name, styles, screenshot), 'figma')}
+        style={{
+          display: 'flex', alignItems: 'center', gap: 10,
+          padding: '9px 12px', borderRadius: 8, cursor: 'pointer',
+          background: copied === 'figma' ? 'rgba(124,58,237,0.08)' : 'transparent',
+          border: `1px solid ${copied === 'figma' ? 'rgba(124,58,237,0.25)' : C.panelBorder}`,
+          textAlign: 'left', width: '100%', transition: 'all 0.15s',
+          fontFamily: 'Inter, system-ui, sans-serif',
+        }}
+        onMouseEnter={e => { if (copied !== 'figma') { (e.currentTarget as HTMLButtonElement).style.background = 'rgba(124,58,237,0.08)'; (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(124,58,237,0.25)' } }}
+        onMouseLeave={e => { if (copied !== 'figma') { (e.currentTarget as HTMLButtonElement).style.background = 'transparent'; (e.currentTarget as HTMLButtonElement).style.borderColor = C.panelBorder } }}
+      >
+        <span style={{ flexShrink: 0, display: 'flex', alignItems: 'center' }}><FigmaIcon size={16} /></span>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 12, fontWeight: 600, color: copied === 'figma' ? '#7c3aed' : C.text }}>
+            {copied === 'figma' ? '✓ Copied to clipboard' : 'Create in Figma'}
           </div>
-          <span style={{ fontSize: 10, color: a.color, flexShrink: 0, opacity: 0.7 }}>copy</span>
-        </button>
-      ))}
+          <div style={{ fontSize: 11, color: C.muted, marginTop: 2 }}>
+            {captureState === 'ready' ? 'Prompt includes live dimensions + colors' : 'Copy MCP prompt → paste into Cursor or Claude'}
+          </div>
+        </div>
+        <span style={{ fontSize: 10, color: '#7c3aed', flexShrink: 0, opacity: 0.7 }}>copy</span>
+      </button>
+
+      {/* Jira action button — creates ticket directly if credentials configured, else copies */}
+      <button
+        onClick={handleJiraAction}
+        disabled={jiraState === 'posting'}
+        style={{
+          display: 'flex', alignItems: 'center', gap: 10,
+          padding: '9px 12px', borderRadius: 8,
+          cursor: jiraState === 'posting' ? 'wait' : 'pointer',
+          background: jiraState === 'success' ? 'rgba(38,132,255,0.08)'
+            : jiraState === 'error' || jiraState === 'cors' ? 'rgba(239,68,68,0.06)'
+            : copied === 'jira' ? 'rgba(38,132,255,0.08)' : 'transparent',
+          border: `1px solid ${
+            jiraState === 'success' ? 'rgba(38,132,255,0.35)'
+            : jiraState === 'error' || jiraState === 'cors' ? 'rgba(239,68,68,0.25)'
+            : copied === 'jira' ? 'rgba(38,132,255,0.25)' : C.panelBorder}`,
+          textAlign: 'left', width: '100%', transition: 'all 0.15s',
+          fontFamily: 'Inter, system-ui, sans-serif',
+        }}
+        onMouseEnter={e => { if (jiraState === 'idle' && copied !== 'jira') { (e.currentTarget as HTMLButtonElement).style.background = 'rgba(38,132,255,0.08)'; (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(38,132,255,0.25)' } }}
+        onMouseLeave={e => { if (jiraState === 'idle' && copied !== 'jira') { (e.currentTarget as HTMLButtonElement).style.background = 'transparent'; (e.currentTarget as HTMLButtonElement).style.borderColor = C.panelBorder } }}
+      >
+        <span style={{ flexShrink: 0, display: 'flex', alignItems: 'center' }}>
+          {jiraState === 'posting'
+            ? <span style={{ fontSize: 14, animation: 'dd-spin 1s linear infinite', display: 'inline-block' }}>⟳</span>
+            : <JiraIcon size={16} />}
+        </span>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 12, fontWeight: 600, color:
+            jiraState === 'success' ? '#2684FF'
+            : jiraState === 'error' || jiraState === 'cors' ? '#ef4444'
+            : copied === 'jira' ? '#2684FF' : C.text,
+          }}>
+            {jiraState === 'posting' ? 'Creating ticket…'
+              : jiraState === 'success' ? '✓ Ticket created in Jira'
+              : jiraState === 'cors' ? 'CORS blocked — ticket text copied'
+              : jiraState === 'error' ? `Failed: ${jiraError ?? 'unknown error'}`
+              : copied === 'jira' ? '✓ Copied to clipboard'
+              : hasJiraCredentials() ? 'Create Jira ticket' : 'Copy Jira ticket'}
+          </div>
+          <div style={{ fontSize: 11, color: C.muted, marginTop: 2 }}>
+            {jiraState === 'success' && jiraUrl
+              ? <a href={jiraUrl} target="_blank" rel="noopener noreferrer" style={{ color: '#2684FF', textDecoration: 'none' }}>{jiraUrl} ↗</a>
+              : jiraState === 'cors'
+                ? 'Jira Cloud blocks direct browser requests — paste the copied text into Jira'
+                : jiraState === 'error'
+                  ? 'Check Jira credentials in Settings'
+                  : hasJiraCredentials()
+                    ? captureState === 'ready' ? 'Creates ticket with live dimensions + colors' : 'Creates ticket directly in your Jira project'
+                    : captureState === 'ready' ? 'Includes measured size + colors for the UX brief' : 'Add Jira credentials in Settings to create directly'}
+          </div>
+        </div>
+        {jiraState === 'idle' && (
+          <span style={{ fontSize: 10, color: '#2684FF', flexShrink: 0, opacity: 0.7 }}>
+            {hasJiraCredentials() ? 'create' : 'copy'}
+          </span>
+        )}
+      </button>
     </div>
   )
 }
@@ -1392,8 +1523,10 @@ const ComponentActionsBar = ({ component }: { component: ScannedComponent }) => 
   const [screenshot, setScreenshot] = useState<string | null>(null)
   const [styles, setStyles]         = useState<CapturedStyles | null>(null)
   const [capturing, setCapturing]   = useState(true)
-  const [jiraCopied, setJiraCopied] = useState(false)
-  const [expanded, setExpanded]     = useState(false)
+  const [jiraCopied,  setJiraCopied]  = useState(false)
+  const [jiraState,   setJiraState]   = useState<'idle' | 'posting' | 'success' | 'error' | 'cors'>('idle')
+  const [jiraTicketUrl, setJiraTicketUrl] = useState<string | null>(null)
+  const [expanded,    setExpanded]    = useState(false)
 
   useEffect(() => {
     const el = component.element as HTMLElement | null
@@ -1407,12 +1540,28 @@ const ComponentActionsBar = ({ component }: { component: ScannedComponent }) => 
       .finally(() => { capturingCount-- })
   }, [component.element])
 
-  const copyJira = () => {
-    const text = buildJiraTicket(component, styles)
-    navigator.clipboard.writeText(text).then(() => {
-      setJiraCopied(true)
-      setTimeout(() => setJiraCopied(false), 2200)
-    })
+  const handleJira = async () => {
+    const ticketText = buildJiraTicket(component, styles)
+    if (!hasJiraCredentials()) {
+      navigator.clipboard.writeText(ticketText).then(() => {
+        setJiraCopied(true)
+        setTimeout(() => setJiraCopied(false), 2200)
+      })
+      return
+    }
+    setJiraState('posting')
+    const result = await postToJira(component, styles, ticketText)
+    if ('url' in result) {
+      setJiraState('success')
+      setJiraTicketUrl(result.url)
+    } else if (result.error === 'cors') {
+      navigator.clipboard.writeText(ticketText).catch(() => {})
+      setJiraState('cors')
+      setTimeout(() => setJiraState('idle'), 4000)
+    } else {
+      setJiraState('error')
+      setTimeout(() => setJiraState('idle'), 4000)
+    }
   }
 
   return (
@@ -1458,30 +1607,57 @@ const ComponentActionsBar = ({ component }: { component: ScannedComponent }) => 
         </div>
       )}
 
-      {/* Jira button — always shown */}
+      {/* Jira button — creates ticket directly if credentials saved, otherwise copies */}
       <button
-        onClick={copyJira}
+        onClick={handleJira}
+        disabled={jiraState === 'posting'}
         style={{
           display: 'flex', alignItems: 'center', gap: 8,
-          width: '100%', padding: '8px 10px', borderRadius: 7, cursor: 'pointer',
-          background: jiraCopied ? 'rgba(38,132,255,0.10)' : 'transparent',
-          border: `1px solid ${jiraCopied ? 'rgba(38,132,255,0.35)' : C.panelBorder}`,
-          textAlign: 'left', fontFamily: 'Inter, system-ui, sans-serif',
-          transition: 'all 0.15s',
+          width: '100%', padding: '8px 10px', borderRadius: 7,
+          cursor: jiraState === 'posting' ? 'wait' : 'pointer',
+          background: jiraState === 'success' ? 'rgba(38,132,255,0.10)'
+            : jiraState === 'error' || jiraState === 'cors' ? 'rgba(239,68,68,0.06)'
+            : jiraCopied ? 'rgba(38,132,255,0.10)' : 'transparent',
+          border: `1px solid ${
+            jiraState === 'success' ? 'rgba(38,132,255,0.35)'
+            : jiraState === 'error' || jiraState === 'cors' ? 'rgba(239,68,68,0.25)'
+            : jiraCopied ? 'rgba(38,132,255,0.35)' : C.panelBorder}`,
+          textAlign: 'left', fontFamily: 'Inter, system-ui, sans-serif', transition: 'all 0.15s',
         }}
-        onMouseEnter={e => { if (!jiraCopied) { (e.currentTarget as HTMLButtonElement).style.background = 'rgba(38,132,255,0.08)'; (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(38,132,255,0.30)' } }}
-        onMouseLeave={e => { if (!jiraCopied) { (e.currentTarget as HTMLButtonElement).style.background = 'transparent'; (e.currentTarget as HTMLButtonElement).style.borderColor = C.panelBorder } }}
+        onMouseEnter={e => { if (jiraState === 'idle' && !jiraCopied) { (e.currentTarget as HTMLButtonElement).style.background = 'rgba(38,132,255,0.08)'; (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(38,132,255,0.30)' } }}
+        onMouseLeave={e => { if (jiraState === 'idle' && !jiraCopied) { (e.currentTarget as HTMLButtonElement).style.background = 'transparent'; (e.currentTarget as HTMLButtonElement).style.borderColor = C.panelBorder } }}
       >
-        <img src={jiraLogoUrl} alt="Jira" width={15} height={15} style={{ display: 'block', objectFit: 'contain', flexShrink: 0 }} />
+        {jiraState === 'posting'
+          ? <span style={{ fontSize: 14, animation: 'dd-spin 1s linear infinite', display: 'inline-block', flexShrink: 0 }}>⟳</span>
+          : <img src={jiraLogoUrl} alt="Jira" width={15} height={15} style={{ display: 'block', objectFit: 'contain', flexShrink: 0 }} />}
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontSize: 11, fontWeight: 600, color: jiraCopied ? '#2684FF' : C.text }}>
-            {jiraCopied ? '✓ Copied to clipboard' : 'Create Jira ticket'}
+          <div style={{ fontSize: 11, fontWeight: 600, color:
+            jiraState === 'success' ? '#2684FF'
+            : jiraState === 'error' || jiraState === 'cors' ? '#ef4444'
+            : jiraCopied ? '#2684FF' : C.text,
+          }}>
+            {jiraState === 'posting' ? 'Creating…'
+              : jiraState === 'success' ? '✓ Ticket created in Jira'
+              : jiraState === 'cors' ? 'CORS blocked — ticket text copied'
+              : jiraState === 'error' ? 'Failed — check credentials in Settings'
+              : jiraCopied ? '✓ Copied to clipboard'
+              : hasJiraCredentials() ? 'Create Jira ticket' : 'Copy Jira ticket'}
           </div>
           <div style={{ fontSize: 10, color: C.muted, marginTop: 1 }}>
-            {component.inDS && !component.drifted ? 'General design review ticket' : component.drifted ? 'Token fix ticket' : 'Design request ticket'}
+            {jiraState === 'success' && jiraTicketUrl
+              ? <a href={jiraTicketUrl} target="_blank" rel="noopener noreferrer" style={{ color: '#2684FF', textDecoration: 'none' }}>{jiraTicketUrl} ↗</a>
+              : jiraState === 'cors'
+                ? 'Jira Cloud blocks browser requests — paste the copied text or use a proxy'
+                : hasJiraCredentials()
+                  ? component.inDS && !component.drifted ? 'General design review ticket' : component.drifted ? 'Token fix ticket' : 'Design request ticket'
+                  : 'Add Jira credentials in Settings to create directly'}
           </div>
         </div>
-        <span style={{ fontSize: 10, color: C.muted, flexShrink: 0 }}>copy</span>
+        {jiraState === 'idle' && (
+          <span style={{ fontSize: 10, color: '#2684FF', flexShrink: 0, opacity: 0.7 }}>
+            {hasJiraCredentials() ? 'create' : 'copy'}
+          </span>
+        )}
       </button>
     </div>
   )
@@ -1958,6 +2134,12 @@ const SummaryPanel = (p: PanelProps) => {
   const [mdCopied,   setMdCopied]  = useState(false)
   const [pngBusy,    setPngBusy]   = useState(false)
   const [settingsPage, setSettingsPage] = useState(false)
+  // Jira credentials (for Settings panel)
+  const [jiraSettingsUrl,     setJiraSettingsUrl]     = useState(() => { try { return localStorage.getItem('drift-jira-baseurl') ?? '' } catch { return '' } })
+  const [jiraSettingsEmail,   setJiraSettingsEmail]   = useState(() => { try { return localStorage.getItem('drift-jira-email') ?? '' } catch { return '' } })
+  const [jiraSettingsToken,   setJiraSettingsToken]   = useState('')
+  const [jiraSettingsSaved,   setJiraSettingsSaved]   = useState(false)
+  const [jiraSettingsConnected, setJiraSettingsConnected] = useState(hasJiraCredentials)
   const [hoveredRow,       setHoveredRow]       = useState<string | null>(null)
   // Palette generator
   const [palette,       setPalette]      = useState<PaletteEntry[] | null>(null)
@@ -2285,6 +2467,91 @@ const SummaryPanel = (p: PanelProps) => {
                     <div style={{ fontSize: 10, color: C.muted, fontFamily: 'Inter, sans-serif', marginTop: 1 }}>.cursorrules · CLAUDE.md · .md</div>
                   </div>
                 </button>
+              </div>
+            </div>
+
+            {/* Integrations card — Jira direct ticket creation */}
+            <div style={{ background: C.btnBg, border: `1px solid ${C.panelBorder}`, borderRadius: 10, padding: '12px 14px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+                <div style={{ fontSize: 10, fontWeight: 700, color: C.muted, letterSpacing: 0.6, fontFamily: 'Inter, sans-serif' }}>INTEGRATIONS</div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 10, color: jiraSettingsConnected ? C.green : C.muted }}>
+                  <span style={{ width: 6, height: 6, borderRadius: '50%', background: jiraSettingsConnected ? C.green : C.muted, display: 'inline-block' }} />
+                  {jiraSettingsConnected ? 'Jira connected' : 'Not configured'}
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+                <img src={jiraLogoUrl} alt="Jira" width={14} height={14} style={{ display: 'block', objectFit: 'contain', flexShrink: 0 }} />
+                <span style={{ fontSize: 11, fontWeight: 600, color: C.text, fontFamily: 'Inter, sans-serif' }}>Jira</span>
+                <span style={{ fontSize: 10, color: C.muted, fontFamily: 'Inter, sans-serif' }}>— creates tickets directly from the overlay</span>
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: 10, fontWeight: 700, color: C.muted, marginBottom: 4, textTransform: 'uppercase', letterSpacing: 0.4, fontFamily: 'Inter, sans-serif' }}>Base URL</label>
+                  <input
+                    type="text"
+                    value={jiraSettingsUrl}
+                    onChange={e => setJiraSettingsUrl(e.target.value)}
+                    placeholder="https://yourcompany.atlassian.net"
+                    style={{ width: '100%', boxSizing: 'border-box', background: C.panel, border: `1px solid ${C.panelBorder}`, borderRadius: 6, padding: '7px 10px', color: C.text, fontSize: 11, fontFamily: 'Inter, sans-serif', outline: 'none' }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: 10, fontWeight: 700, color: C.muted, marginBottom: 4, textTransform: 'uppercase', letterSpacing: 0.4, fontFamily: 'Inter, sans-serif' }}>Email</label>
+                  <input
+                    type="email"
+                    value={jiraSettingsEmail}
+                    onChange={e => setJiraSettingsEmail(e.target.value)}
+                    placeholder="you@company.com"
+                    style={{ width: '100%', boxSizing: 'border-box', background: C.panel, border: `1px solid ${C.panelBorder}`, borderRadius: 6, padding: '7px 10px', color: C.text, fontSize: 11, fontFamily: 'Inter, sans-serif', outline: 'none' }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: 10, fontWeight: 700, color: C.muted, marginBottom: 4, textTransform: 'uppercase', letterSpacing: 0.4, fontFamily: 'Inter, sans-serif' }}>API token <span style={{ fontWeight: 400, textTransform: 'none' }}>(stored in browser only)</span></label>
+                  <input
+                    type="password"
+                    value={jiraSettingsToken}
+                    onChange={e => setJiraSettingsToken(e.target.value)}
+                    placeholder="Generate at id.atlassian.com → Security → API tokens"
+                    style={{ width: '100%', boxSizing: 'border-box', background: C.panel, border: `1px solid ${C.panelBorder}`, borderRadius: 6, padding: '7px 10px', color: C.text, fontSize: 11, fontFamily: 'Inter, sans-serif', outline: 'none' }}
+                  />
+                </div>
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                  <button
+                    onClick={() => {
+                      if (!jiraSettingsUrl || !jiraSettingsEmail || !jiraSettingsToken) return
+                      saveJiraCredentials(jiraSettingsUrl, jiraSettingsEmail, jiraSettingsToken)
+                      setJiraSettingsToken('')
+                      setJiraSettingsConnected(true)
+                      setJiraSettingsSaved(true)
+                      setTimeout(() => setJiraSettingsSaved(false), 2500)
+                    }}
+                    disabled={!jiraSettingsUrl || !jiraSettingsEmail || !jiraSettingsToken}
+                    style={{
+                      flex: 1, background: jiraSettingsSaved ? `${C.green}20` : '#2684FF',
+                      color: jiraSettingsSaved ? C.green : '#fff',
+                      border: `1px solid ${jiraSettingsSaved ? C.green : 'transparent'}`,
+                      borderRadius: 7, padding: '7px 12px', fontSize: 11, fontWeight: 700,
+                      cursor: (!jiraSettingsUrl || !jiraSettingsEmail || !jiraSettingsToken) ? 'not-allowed' : 'pointer',
+                      opacity: (!jiraSettingsUrl || !jiraSettingsEmail || !jiraSettingsToken) ? 0.5 : 1,
+                      fontFamily: 'Inter, sans-serif', transition: 'all 0.2s',
+                    }}
+                  >
+                    {jiraSettingsSaved ? '✓ Saved' : 'Save credentials'}
+                  </button>
+                  {jiraSettingsConnected && (
+                    <button
+                      onClick={() => {
+                        try { localStorage.removeItem('drift-jira-baseurl'); localStorage.removeItem('drift-jira-email'); localStorage.removeItem('drift-jira-b64auth') } catch {}
+                        setJiraSettingsUrl(''); setJiraSettingsEmail(''); setJiraSettingsToken('')
+                        setJiraSettingsConnected(false)
+                      }}
+                      style={{ background: 'none', border: `1px solid ${C.panelBorder}`, borderRadius: 7, padding: '7px 10px', fontSize: 11, color: C.muted, cursor: 'pointer', fontFamily: 'Inter, sans-serif' }}
+                    >Disconnect</button>
+                  )}
+                </div>
+                <div style={{ fontSize: 10, color: C.muted, lineHeight: 1.5, fontFamily: 'Inter, sans-serif' }}>
+                  Note: Jira Cloud may block direct browser requests (CORS). If that happens, Drift falls back to copying the ticket text automatically.
+                </div>
               </div>
             </div>
 

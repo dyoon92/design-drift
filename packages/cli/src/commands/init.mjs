@@ -85,24 +85,121 @@ export async function init(argv) {
     }
   }
 
-  // ── Step 2: Where does the DS live? ─────────────────────────────────────────
+  // ── Step 2: Do they have a DS at all? ────────────────────────────────────────
   console.log('')
-  p.log.step('Where does your design system live? Select all that apply.')
-  console.log('')
-
-  const dsSources = await p.multiselect({
-    message: 'DS source (you can pick more than one)',
-    options: [
-      { value: 'figma',     label: 'Figma',            hint: 'components published in a Figma file' },
-      { value: 'storybook', label: 'Storybook',         hint: 'stories at a URL' },
-      { value: 'package',   label: 'npm package / path', hint: 'e.g. @acme/ui or ./src/components' },
-      { value: 'manual',    label: 'I\'ll type component names myself', hint: 'you can always run /drift-sync later' },
-    ],
-    required: false,
+  const hasDS = await p.confirm({
+    message: 'Do you already have a design system?',
+    initialValue: true,
   })
-  if (p.isCancel(dsSources)) { p.cancel('Setup cancelled.'); process.exit(EXIT_CANCELED) }
+  if (p.isCancel(hasDS)) { p.cancel('Setup cancelled.'); process.exit(EXIT_CANCELED) }
 
-  const sources = Array.isArray(dsSources) ? dsSources : []
+  let dsSources = []
+  if (hasDS) {
+    // ── Step 2b: Where does it live? ───────────────────────────────────────────
+    console.log('')
+    p.log.step('Where does your design system live? Select all that apply.')
+    console.log('')
+
+    const picked = await p.multiselect({
+      message: 'DS source (you can pick more than one)',
+      options: [
+        { value: 'figma',     label: 'Figma',               hint: 'components published in a Figma file' },
+        { value: 'storybook', label: 'Storybook',            hint: 'stories at a URL' },
+        { value: 'package',   label: 'npm package / path',   hint: 'e.g. @acme/ui or ./src/components' },
+        { value: 'manual',    label: 'Type names manually',  hint: 'you can always run /drift-sync later' },
+      ],
+      required: false,
+    })
+    if (p.isCancel(picked)) { p.cancel('Setup cancelled.'); process.exit(EXIT_CANCELED) }
+    dsSources = Array.isArray(picked) ? picked : []
+  } else {
+    dsSources = ['fresh']
+  }
+
+  const sources = dsSources
+
+  // ── Step 2c: Bootstrap foundation picker ─────────────────────────────────────
+  // Fires when user has no existing DS
+  const DS_FOUNDATIONS = [
+    { value: 'shadcn',  label: 'shadcn/ui',       hint: 'Radix + Tailwind — copy-paste components',         pkg: '@radix-ui/react-dialog', install: 'npx shadcn@latest init',                                          installAuto: null,                                                                            docs: 'https://ui.shadcn.com',               figmaCommunity: 'shadcn/ui' },
+    { value: 'mui',     label: 'Material UI',      hint: 'Google Material Design — battle-tested ecosystem',  pkg: '@mui/material',          install: 'npm install @mui/material @emotion/react @emotion/styled',          installAuto: '@mui/material @emotion/react @emotion/styled',                                  docs: 'https://mui.com/material-ui/',        figmaCommunity: 'Material UI MUI' },
+    { value: 'antd',    label: 'Ant Design',       hint: 'Enterprise-grade — rich component set',             pkg: 'antd',                   install: 'npm install antd',                                                 installAuto: 'antd',                                                                          docs: 'https://ant.design/components/overview/', figmaCommunity: 'Ant Design' },
+    { value: 'chakra',  label: 'Chakra UI',        hint: 'Accessible, composable — great DX',                pkg: '@chakra-ui/react',       install: 'npm install @chakra-ui/react @emotion/react @emotion/styled framer-motion', installAuto: '@chakra-ui/react @emotion/react @emotion/styled framer-motion', docs: 'https://chakra-ui.com/docs/components', figmaCommunity: 'Chakra UI' },
+    { value: 'radix',   label: 'Radix Themes',     hint: 'Headless primitives + opinionated theme layer',     pkg: '@radix-ui/themes',       install: 'npm install @radix-ui/themes',                                     installAuto: '@radix-ui/themes',                                                              docs: 'https://www.radix-ui.com/themes',     figmaCommunity: 'Radix Themes' },
+    { value: 'primer',  label: 'Primer (GitHub)',   hint: "GitHub's DS — clean, minimal, production-grade",   pkg: '@primer/react',          install: 'npm install @primer/react styled-components',                      installAuto: '@primer/react styled-components',                                               docs: 'https://primer.style/components',     figmaCommunity: 'GitHub Primer' },
+  ]
+
+  let chosenFoundation = null
+  if (sources.includes('fresh')) {
+    p.log.info(`No DS yet — let's pick a component foundation to track.`)
+    console.log(pc.dim(`  Preview any of these at their docs before deciding:\n`))
+    DS_FOUNDATIONS.forEach(f => {
+      console.log(`  ${pc.bold(f.label.padEnd(18))} ${pc.dim(f.hint)}`)
+      console.log(`  ${pc.dim(' '.repeat(18) + f.docs)}\n`)
+    })
+
+    const foundationChoice = await p.select({
+      message: 'Which foundation will your team use?',
+      options: DS_FOUNDATIONS.map(f => ({ value: f.value, label: f.label, hint: f.hint })),
+    })
+    if (p.isCancel(foundationChoice)) { p.cancel('Setup cancelled.'); process.exit(EXIT_CANCELED) }
+    chosenFoundation = DS_FOUNDATIONS.find(f => f.value === foundationChoice)
+
+    p.log.success(`${chosenFoundation.label} selected — Drift will track it via dsPackages.`)
+
+    // ── Auto-install the foundation ─────────────────────────────────────────────
+    if (chosenFoundation.installAuto) {
+      // Non-interactive: npm install — run automatically
+      const doInstall = await p.confirm({
+        message: `Install ${chosenFoundation.label} now? (${chosenFoundation.install})`,
+        initialValue: true,
+      })
+      if (p.isCancel(doInstall)) { p.cancel('Setup cancelled.'); process.exit(EXIT_CANCELED) }
+
+      if (doInstall) {
+        const pkgManager =
+          existsSync(join(cwd, 'pnpm-lock.yaml')) ? 'pnpm add' :
+          existsSync(join(cwd, 'yarn.lock'))      ? 'yarn add' : 'npm install'
+        const installCmd = `${pkgManager} ${chosenFoundation.installAuto}`
+        spinner.start(`Installing ${chosenFoundation.label}...`)
+        try {
+          execSync(installCmd, { cwd, stdio: 'pipe' })
+          spinner.stop(`${chosenFoundation.label} installed ✓`)
+        } catch (err) {
+          const stderr = err.stderr?.toString() || ''
+          if (stderr.includes('EACCES') || stderr.includes('root-owned')) {
+            spinner.stop(pc.yellow(`Permission error — run: sudo chown -R $(id -u):$(id -g) ~/.npm  then re-run catchdrift init`))
+          } else {
+            spinner.stop(pc.yellow(`Install failed — run manually: ${chosenFoundation.install}`))
+          }
+        }
+      }
+    } else {
+      // shadcn is interactive — user must run it themselves
+      p.log.info(`shadcn/ui requires its own interactive setup:\n  ${pc.bold(chosenFoundation.install)}\n  Run this after catchdrift finishes, then run ${pc.bold('npx @catchdrift/cli sync')}`)
+    }
+
+    // ── Figma for fresh users ────────────────────────────────────────────────────
+    console.log('')
+    p.log.info(
+      `Want to connect a Figma file? This lets Drift link every component back to its Figma source.\n` +
+      pc.dim(`  ${chosenFoundation.label} has an official Figma community library — great starting point.\n`) +
+      pc.dim(`  1. Go to figma.com/community and search "${chosenFoundation.figmaCommunity}"\n`) +
+      pc.dim(`  2. Click "Open in Figma" to duplicate it to your workspace\n`) +
+      pc.dim(`  3. Paste the file URL below`)
+    )
+
+    const wantFigmaFresh = await p.confirm({
+      message: 'Connect a Figma file now?',
+      initialValue: false,
+    })
+    if (p.isCancel(wantFigmaFresh)) { p.cancel('Setup cancelled.'); process.exit(EXIT_CANCELED) }
+    if (wantFigmaFresh) {
+      sources.push('figma')
+    } else {
+      console.log(pc.dim('  Skipping Figma. Re-run npx @catchdrift/cli init later to add it.'))
+    }
+  }
 
   // ── Storybook nudge — fire whenever Storybook isn't in the setup ─────────────
   const storybookNeeded = !sources.includes('storybook') && !storybook.found
@@ -119,17 +216,37 @@ export async function init(argv) {
     if (p.isCancel(setupSB)) { p.cancel('Setup cancelled.'); process.exit(EXIT_CANCELED) }
 
     if (setupSB) {
-      console.log(pc.dim('\n  Running npx storybook@latest init — follow the prompts:\n'))
-      try {
-        // Use inherit so the user can interact with Storybook's framework prompts
-        execSync('npx storybook@latest init', { cwd, stdio: 'inherit' })
-        p.log.success('Storybook installed — run `npm run storybook` to start it on :6006')
-        sources.push('storybook')
-      } catch {
-        p.log.warn('Storybook install failed or was cancelled. Run `npx storybook@latest init` manually when ready.')
+      // Detect root-owned npm cache before spawning Storybook
+      const cacheOk = checkNpmCache()
+      if (!cacheOk) {
+        p.log.warn(
+          'npm cache is owned by root — Storybook install will fail.\n' +
+          pc.bold('  Fix it first by running:\n') +
+          `    sudo chown -R $(id -u):$(id -g) ~/.npm\n` +
+          `  Then re-run: ${pc.bold('npx @catchdrift/cli init')}`
+        )
+      } else {
+        console.log(pc.dim('\n  Running npx storybook@latest init — follow the prompts:\n'))
+        try {
+          // Use inherit so the user can interact with Storybook's framework prompts
+          execSync('npx storybook@latest init', { cwd, stdio: 'inherit' })
+          p.log.success('Storybook installed — run `npm run storybook` to start it on :6006')
+          sources.push('storybook')
+        } catch (err) {
+          const stderr = (err.stderr?.toString() || '') + (err.stdout?.toString() || '')
+          if (stderr.includes('EACCES') || stderr.includes('root-owned')) {
+            p.log.warn(
+              'npm cache permission error.\n' +
+              `  Fix: sudo chown -R $(id -u):$(id -g) ~/.npm\n` +
+              `  Then re-run: npx @catchdrift/cli init`
+            )
+          } else {
+            p.log.warn('Storybook install failed or was cancelled. Run `npx storybook@latest init` manually when ready.')
+          }
+        }
       }
     } else {
-      p.log.info('Skipping Storybook. Run `npx storybook@latest init` when ready, then re-run `npx catchdrift init`.')
+      p.log.info('Skipping Storybook. Run `npx storybook@latest init` when ready, then re-run `npx @catchdrift/cli init`.')
     }
   }
 
@@ -142,19 +259,38 @@ export async function init(argv) {
     if (p.isCancel(installNow)) { p.cancel('Setup cancelled.'); process.exit(EXIT_CANCELED) }
 
     if (installNow) {
-      console.log(pc.dim('\n  Running npx storybook@latest init — follow the prompts:\n'))
-      try {
-        execSync('npx storybook@latest init', { cwd, stdio: 'inherit' })
-        p.log.success('Storybook installed — run `npm run storybook` to start it on :6006')
-      } catch {
-        p.log.warn('Storybook install failed or was cancelled. Run `npx storybook@latest init` manually when ready.')
-        // Remove storybook from sources so we don't ask for a URL that doesn't exist yet
+      const cacheOk = checkNpmCache()
+      if (!cacheOk) {
+        p.log.warn(
+          'npm cache is owned by root — Storybook install will fail.\n' +
+          pc.bold('  Fix it first:\n') +
+          `    sudo chown -R $(id -u):$(id -g) ~/.npm\n` +
+          `  Then re-run: ${pc.bold('npx @catchdrift/cli init')}`
+        )
         sources.splice(sources.indexOf('storybook'), 1)
+      } else {
+        console.log(pc.dim('\n  Running npx storybook@latest init — follow the prompts:\n'))
+        try {
+          execSync('npx storybook@latest init', { cwd, stdio: 'inherit' })
+          p.log.success('Storybook installed — run `npm run storybook` to start it on :6006')
+        } catch (err) {
+          const stderr = (err.stderr?.toString() || '') + (err.stdout?.toString() || '')
+          if (stderr.includes('EACCES') || stderr.includes('root-owned')) {
+            p.log.warn(
+              'npm cache permission error.\n' +
+              `  Fix: sudo chown -R $(id -u):$(id -g) ~/.npm\n` +
+              `  Then re-run: npx @catchdrift/cli init`
+            )
+          } else {
+            p.log.warn('Storybook install failed or was cancelled. Run `npx storybook@latest init` manually when ready.')
+          }
+          sources.splice(sources.indexOf('storybook'), 1)
+        }
       }
     } else {
       // User declined — remove from sources so the URL step is skipped
       sources.splice(sources.indexOf('storybook'), 1)
-      p.log.info('Skipping Storybook setup. Re-run `npx catchdrift init` after installing it.')
+      p.log.info('Skipping Storybook setup. Re-run `npx @catchdrift/cli init` after installing it.')
     }
   }
 
@@ -329,7 +465,40 @@ export async function init(argv) {
   })
   if (p.isCancel(aiToolsSelected)) { p.cancel('Setup cancelled.'); process.exit(EXIT_CANCELED) }
 
+  // ── Step 5b: Jira integration (optional) ─────────────────────────────────────
+  let jiraBaseUrl, jiraProjectKey
+  const wantJira = await p.confirm({
+    message: 'Connect Jira? (lets the overlay create tickets directly — skip to add later)',
+    initialValue: false,
+  })
+  if (p.isCancel(wantJira)) { p.cancel('Setup cancelled.'); process.exit(EXIT_CANCELED) }
+
+  if (wantJira) {
+    const jiraUrl = await p.text({
+      message: 'Jira base URL',
+      placeholder: 'https://yourcompany.atlassian.net',
+      validate: v => (!v?.trim() ? 'Required' : undefined),
+    })
+    if (p.isCancel(jiraUrl)) { p.cancel('Setup cancelled.'); process.exit(EXIT_CANCELED) }
+    jiraBaseUrl = jiraUrl?.trim().replace(/\/$/, '')
+
+    const jiraKey = await p.text({
+      message: 'Jira project key',
+      placeholder: 'DS',
+      defaultValue: 'DS',
+    })
+    if (p.isCancel(jiraKey)) { p.cancel('Setup cancelled.'); process.exit(EXIT_CANCELED) }
+    jiraProjectKey = jiraKey?.trim() || 'DS'
+
+    p.log.info(`Jira credentials saved to drift.config.ts.\n  Add your API token in the Drift overlay → Settings → Integrations.`)
+  }
+
   // ── Step 6: Write drift.config.ts ────────────────────────────────────────────
+  // If fresh/bootstrap, merge chosenFoundation's package into dsPackages
+  const mergedDsPackages = chosenFoundation
+    ? [chosenFoundation.pkg, ...(dsPackages ?? [])].filter(Boolean)
+    : dsPackages
+
   const components = { ...sbComponents }
 
   spinner.start('Writing drift.config.ts...')
@@ -337,10 +506,12 @@ export async function init(argv) {
     storybookUrl:  storybookUrl || (storybook.found ? storybook.url : undefined),
     chromaticUrl,
     figmaFiles:    figmaFiles.length ? figmaFiles : undefined,
-    dsPackages,
+    dsPackages:    mergedDsPackages,
     threshold:     Number(threshold) || 80,
     components,
     framework,
+    jiraBaseUrl,
+    jiraProjectKey,
   })
   if (figmaToken) writeEnvLocal(cwd, { figmaToken })
   spinner.stop('drift.config.ts written')
@@ -412,7 +583,21 @@ ${pc.bold('What was set up:')}
   // ── Immediate next step — specific to what was configured ───────────────────
   console.log(`\n${pc.bold('Do this now:')}`)
 
-  if (figmaFiles.length > 0 && skillFiles.length > 0) {
+  if (chosenFoundation) {
+    const alreadyInstalled = chosenFoundation.installAuto !== null
+    console.log(`
+  You chose ${pc.bold(chosenFoundation.label)} as your foundation.
+${alreadyInstalled ? '' : `
+  ${pc.cyan('1.')} Install it:
+       ${pc.bold(chosenFoundation.install)}`}
+  ${alreadyInstalled ? pc.cyan('1.') : pc.cyan('2.')} Run: ${pc.bold('npx @catchdrift/cli sync')}
+       Scans your codebase for imports from ${pc.bold(chosenFoundation.pkg)} and registers them.
+  ${alreadyInstalled ? pc.cyan('2.') : pc.cyan('3.')} Run: ${pc.bold('npm run dev')}  →  press ${pc.bold('D')}  →  see live coverage
+
+  ${pc.dim('Docs + live preview: ' + chosenFoundation.docs)}
+  ${pc.dim('Figma community library: search "' + chosenFoundation.figmaCommunity + '" at figma.com/community')}
+`)
+  } else if (figmaFiles.length > 0 && skillFiles.length > 0) {
     console.log(`
   Your components are in Figma. Pull them into the registry now:
 
@@ -428,10 +613,10 @@ ${pc.bold('What was set up:')}
   ${pc.cyan('1.')} Run: ${pc.bold('npm run dev')}
   ${pc.cyan('2.')} Press ${pc.bold('D')} to open the Drift overlay — you should see real coverage.
 `)
-  } else if (dsPackages?.length) {
+  } else if (mergedDsPackages?.length) {
     console.log(`
-  ${pc.cyan('1.')} Run: ${pc.bold('npx catchdrift sync')}
-       Scans your codebase for imports from ${dsPackages.join(', ')} and registers them.
+  ${pc.cyan('1.')} Run: ${pc.bold('npx @catchdrift/cli sync')}
+       Scans your codebase for imports from ${mergedDsPackages.join(', ')} and registers them.
   ${pc.cyan('2.')} Run: ${pc.bold('npm run dev')}  →  press ${pc.bold('D')}  →  see live coverage
 `)
   } else {
@@ -439,9 +624,14 @@ ${pc.bold('What was set up:')}
   ${pc.cyan('1.')} Run: ${pc.bold('npm run dev')}  →  press ${pc.bold('D')}  →  the overlay opens
        Coverage will show 0% until you register your DS components.
   ${pc.cyan('2.')} Add your components to ${pc.bold('drift.config.ts')} or connect a source:
-       • Figma:  re-run ${pc.bold('npx catchdrift init')} and select Figma
-       • npm:    add ${pc.bold('dsPackages')} to drift.config.ts, then run ${pc.bold('npx catchdrift sync')}
+       • Figma:  re-run ${pc.bold('npx @catchdrift/cli init')} and select Figma
+       • npm:    add ${pc.bold('dsPackages')} to drift.config.ts, then run ${pc.bold('npx @catchdrift/cli sync')}
 `)
+  }
+
+  if (jiraBaseUrl) {
+    console.log(`  ${pc.dim('Jira:')} Connected to ${pc.bold(jiraBaseUrl)} (project: ${pc.bold(jiraProjectKey)})`)
+    console.log(`  ${pc.dim('  → Add your API token in the overlay → Settings → Integrations')}\n`)
   }
 
   // ── Ongoing daily commands ───────────────────────────────────────────────────
@@ -449,12 +639,12 @@ ${pc.bold('What was set up:')}
   ${pc.blue('/drift-context')}     Check DS health — run this before starting work
   ${pc.blue('/drift-scaffold')}    Build a new screen using only DS components
   ${pc.blue('/drift-sync')}        Update registry after Figma or Storybook changes
-  ${pc.blue('npx catchdrift check')}   Check coverage before submitting a PR
+  ${pc.blue('npx @catchdrift/cli check')}   Check coverage before submitting a PR
 `)
 
   if (!sources.includes('storybook') && !storybook.found) {
     console.log(`${pc.yellow('Note:')} Storybook isn't set up yet. Run ${pc.bold('npx storybook@latest init')} when ready,`)
-    console.log(`  then re-run ${pc.bold('npx catchdrift init')} to complete the coverage loop.\n`)
+    console.log(`  then re-run ${pc.bold('npx @catchdrift/cli init')} to complete the coverage loop.\n`)
   }
 
   if (!patchedShort) {
@@ -469,6 +659,18 @@ ${pc.bold('What was set up:')}
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+/** Returns false if the npm cache is root-owned (common after sudo npm install -g) */
+function checkNpmCache() {
+  try {
+    execSync('npm cache verify', { stdio: 'pipe', timeout: 8000 })
+    return true
+  } catch (err) {
+    const msg = (err.stderr?.toString() || '') + (err.stdout?.toString() || '')
+    if (msg.includes('EACCES') || msg.includes('root-owned')) return false
+    return true // other errors are unrelated to ownership
+  }
+}
 
 function extractFigmaFileKey(input) {
   // Matches: figma.com/design/KEY/... or figma.com/file/KEY/...
