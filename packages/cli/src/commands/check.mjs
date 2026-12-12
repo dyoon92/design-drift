@@ -10,6 +10,9 @@
  *   --routes <r1,r2>    Routes to scan (default: /)
  *   --strict            Exit 1 on any violation
  *   --json              Output JSON
+ *   --storage-state <f> Scan signed in, from a Playwright storage-state file
+ *   --viewport <list>   WxH sizes to scan each route at, e.g. 1440x900,390x844
+ *   --settle <ms>       Wait after load before scanning (default: 500)
  */
 
 import { resolve, dirname } from 'path'
