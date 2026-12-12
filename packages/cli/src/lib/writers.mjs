@@ -193,6 +193,12 @@ export function writeAIRulesFiles(cwd, { tools, components, storybookUrl, figmaF
         written.push(filename + ' (updated)')
         continue
       }
+
+      // A file the project already owns: add Drift's rules after it, never
+      // replace it. The table markers inside make later runs update in place.
+      writeFileSync(filepath, existing.trimEnd() + '\n\n' + content, 'utf8')
+      written.push(filename + ' (appended)')
+      continue
     }
 
     writeFileSync(filepath, content, 'utf8')

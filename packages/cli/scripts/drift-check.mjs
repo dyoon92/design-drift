@@ -24,8 +24,9 @@
 
 import { chromium } from 'playwright'
 import { readFileSync, existsSync } from 'fs'
-import { resolve, dirname } from 'path'
-import { fileURLToPath } from 'url'
+import { resolve, dirname, join } from 'path'
+import { fileURLToPath, pathToFileURL } from 'url'
+import { createRequire } from 'module'
 import { execSync } from 'child_process'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -49,6 +50,12 @@ if (has('--help')) {
     --routes <list>    Comma-separated routes, e.g. /,/tenants (default: /)
     --strict           Fail on any gap or drift violation
     --json             Output machine-readable JSON
+    --storage-state <file>
+                       Playwright storage state (cookies + localStorage) to scan
+                       signed in. Save one with: npx playwright codegen --save-storage=<file>
+    --viewport <list>  Comma-separated WxH sizes, each route scanned at each,
+                       e.g. 1440x900,390x844 (default: 1280x720)
+    --settle <ms>      Wait after network idle before scanning (default: 500)
     --help             Show this help
   `)
   process.exit(0)
@@ -59,6 +66,20 @@ const THRESHOLD = parseInt(get('--threshold') ?? '80', 10)
 const ROUTES    = (get('--routes') ?? '/').split(',').map(r => r.trim())
 const STRICT    = has('--strict')
 const JSON_OUT  = has('--json')
+const STORAGE_STATE = get('--storage-state')
+const SETTLE_MS = parseInt(get('--settle') ?? '500', 10)
+const VIEWPORTS = (get('--viewport') ?? '1280x720').split(',').map(v => {
+  const m = v.trim().match(/^(\d+)x(\d+)$/)
+  if (!m) {
+    console.error(`Invalid --viewport "${v}". Use WxH, e.g. 390x844.`)
+    process.exit(1)
+  }
+  return { label: v.trim(), width: Number(m[1]), height: Number(m[2]) }
+})
+if (STORAGE_STATE && !existsSync(STORAGE_STATE)) {
+  console.error(`--storage-state file not found: ${STORAGE_STATE}`)
+  process.exit(1)
+}
 
 // ─── Load config for component list ──────────────────────────────────────────
 
@@ -93,6 +114,47 @@ if (configPath) {
   }
 }
 
+// Names that are neither DS nor app UI, left out of the count entirely:
+// `ignore` lists them by hand (framework internals); `ignorePackages` names
+// libraries (icons, routing, animation) whose export and display names are
+// read from the project's own install at scan time.
+const IGNORE_LIST = []
+if (configPath) {
+  const src = readFileSync(configPath, 'utf8')
+  const listAt = key => {
+    const m = src.match(new RegExp(`(?<![\\w])${key}\\s*:\\s*\\[([\\s\\S]*?)\\]`))
+    return m ? [...m[1].matchAll(/['"`]([^'"`]+)['"`]/g)].map(x => x[1]) : []
+  }
+  IGNORE_LIST.push(...listAt('ignore'), ...(await exportedNames(listAt('ignorePackages'))))
+}
+
+/** Export names and component display names of each package, resolved from the project. */
+async function exportedNames(packages) {
+  const require = createRequire(join(cwd, 'package.json'))
+  const names = new Set()
+  // PascalCase, or a one-letter icon like X; never a SCREAMING_CASE constant.
+  const add = n => { if (typeof n === 'string' && /^[A-Z]/.test(n) && (n.length === 1 || /[a-z]/.test(n))) names.add(n) }
+  for (const pkg of packages) {
+    let mod
+    try {
+      mod = await import(pathToFileURL(require.resolve(pkg)).href)
+    } catch (err) {
+      console.warn(`⚠  Could not load ignorePackages entry ${pkg}: ${err.message}`)
+      continue
+    }
+    // A CommonJS package arrives as { default: exports }: read both layers.
+    const layers = { ...(mod.default && typeof mod.default === 'object' ? mod.default : {}), ...mod }
+    for (const [key, value] of Object.entries(layers)) {
+      add(key)
+      for (const v of [value, value?.default]) {
+        if (!v || (typeof v !== 'function' && typeof v !== 'object')) continue
+        add(v.displayName); add(v.name); add(v.render?.displayName); add(v.render?.name)
+      }
+    }
+  }
+  return [...names].filter(n => !DS_COMPONENTS_LIST.includes(n))
+}
+
 if (DS_COMPONENTS_LIST.length === 0) {
   console.warn('⚠  No components found in drift.config.ts — coverage will show 0%.')
   console.warn('   Run: npx catchdrift sync  to auto-populate from your DS package.')
@@ -103,10 +165,12 @@ if (DS_COMPONENTS_LIST.length === 0) {
 // Must be a self-contained string — no imports, no closures over Node vars.
 
 const DS_SET_JSON = JSON.stringify(DS_COMPONENTS_LIST)
+const IGNORE_SET_JSON = JSON.stringify(IGNORE_LIST)
 
 const INJECTED_SCANNER = `
 (function() {
   const DS_COMPONENTS = new Set(${DS_SET_JSON});
+  const IGNORED = new Set(${IGNORE_SET_JSON});
 
   // React internals to skip
   const REACT_INTERNALS = new Set([
@@ -124,6 +188,7 @@ const INJECTED_SCANNER = `
     const first = name.charCodeAt(0);
     if (first < 65 || first > 90) return null;
     if (REACT_INTERNALS.has(name)) return null;
+    if (IGNORED.has(name)) return null;
     if (name.includes('Provider') || name.includes('Consumer')) return null;
     return name;
   }
@@ -279,8 +344,6 @@ async function run() {
       throw err
     }
   }
-  const page = await browser.newPage()
-
   const allResults = []
   let passed = true
 
@@ -288,38 +351,50 @@ async function run() {
     console.log(`\n🔍 Drift CI Check`)
     console.log(`   URL:       ${BASE_URL}`)
     console.log(`   Routes:    ${ROUTES.join(', ')}`)
+    console.log(`   Viewports: ${VIEWPORTS.map(v => v.label).join(', ')}`)
+    if (STORAGE_STATE) console.log(`   Signed in: ${STORAGE_STATE}`)
     console.log(`   Threshold: ${THRESHOLD}%`)
     console.log(`   DS components in manifest: ${DS_COMPONENTS_LIST.length}`)
     console.log()
   }
 
-  for (const route of ROUTES) {
-    const url = `${BASE_URL}${route}`
-    try {
-      await page.goto(url, { waitUntil: 'networkidle', timeout: 30_000 })
-      // Give React a moment to finish rendering
-      await page.waitForTimeout(500)
+  // One context for the whole run: apps that rotate their refresh token on
+  // use would sign a second context out with the first one's stale cookie.
+  const context = await browser.newContext(STORAGE_STATE ? { storageState: STORAGE_STATE } : {})
+  const page = await context.newPage()
+  for (const viewport of VIEWPORTS) {
+    await page.setViewportSize({ width: viewport.width, height: viewport.height })
+    for (const route of ROUTES) {
+      const url = `${BASE_URL}${route}`
+      try {
+        await page.goto(url, { waitUntil: 'load', timeout: 60_000 })
+      // Best effort: a page that polls never goes idle, and still renders.
+      await page.waitForLoadState('networkidle', { timeout: 15_000 }).catch(() => {})
+        // Give React a moment to finish rendering
+        await page.waitForTimeout(SETTLE_MS)
 
-      const result = await page.evaluate(INJECTED_SCANNER)
-      allResults.push({ route, ...result })
+        const result = await page.evaluate(INJECTED_SCANNER)
+        allResults.push({ route, viewport: viewport.label, ...result })
 
-      if (!JSON_OUT) {
-        console.log(formatReport(route, result))
+        if (!JSON_OUT) {
+          console.log(formatReport(VIEWPORTS.length > 1 ? `${route} @ ${viewport.label}` : route, result))
+        }
+
+        if (result.error) {
+          passed = false
+        } else if (STRICT && (Object.keys(result.gapMap ?? {}).length > 0 || result.tokenViolations?.length > 0)) {
+          passed = false
+        } else if (result.pct < THRESHOLD) {
+          passed = false
+        }
+      } catch (err) {
+        allResults.push({ route, viewport: viewport.label, error: String(err) })
+        if (!JSON_OUT) console.log(`  ❌ ${route} — ${err.message}`)
+        passed = false
       }
-
-      if (result.error) {
-        passed = false
-      } else if (STRICT && (Object.keys(result.gapMap ?? {}).length > 0 || result.tokenViolations?.length > 0)) {
-        passed = false
-      } else if (result.pct < THRESHOLD) {
-        passed = false
-      }
-    } catch (err) {
-      allResults.push({ route, error: String(err) })
-      if (!JSON_OUT) console.log(`  ❌ ${route} — ${err.message}`)
-      passed = false
     }
   }
+  await context.close()
 
   await browser.close()
 
